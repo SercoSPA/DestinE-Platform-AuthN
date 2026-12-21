@@ -40,3 +40,14 @@ config/secrets.yml
 
 # ruff
 .ruff_cache
+
+# Environment files (keep the example)
+.env.*
+!.env.example
+
+# Coverage
+.coverage
+htmlcov/
+
+# Security scanner output (security-monthly.yml)
+scan-raw/

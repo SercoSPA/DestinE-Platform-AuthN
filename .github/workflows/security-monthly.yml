@@ -1,0 +1,65 @@
+# Monthly scan, finished locally. CI runs the scanners and opens an issue; you run the Claude review on
+# your machine (no API key in CI) and close the issue with a PR containing the report.
+#   1. Semgrep over the whole repo (PR runs only see diffs)
+#   2. Upload results as an artifact and open an issue with the local review command
+#
+# No ZAP baseline: this is a client library with no live site.
+# Local review: user-level skill ~/.claude/skills/llm-security-audit/SKILL.md (not committed to repos).
+
+name: Security (monthly)
+
+on:
+  schedule:
+    - cron: "17 6 1 * *"   # 1st of the month, 06:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: echo "SCAN_MONTH=$(date -u +%Y-%m)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Semgrep (full repo)
+        run: |
+          pip install semgrep
+          mkdir -p scan-raw && chmod 777 scan-raw
+          semgrep scan --config p/python --config p/security-audit \
+            --json -o scan-raw/semgrep.json || true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scan-raw-${{ env.SCAN_MONTH }}
+          path: scan-raw/
+          retention-days: 90
+
+      - name: Open review issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          semgrep_count=$(jq '.results | length' scan-raw/semgrep.json 2>/dev/null || echo "n/a")
+          cat > /tmp/body.md <<BODY
+          Scanners finished. Semgrep findings: ${semgrep_count}.
+
+          Run the review locally from the repo root:
+
+          \`\`\`bash
+          rm -rf scan-raw && gh run download ${GITHUB_RUN_ID} -n scan-raw-${SCAN_MONTH} -D scan-raw
+          claude "/llm-security-audit ${SCAN_MONTH}"
+          \`\`\`
+
+          Then open a PR with \`security-reports/${SCAN_MONTH}.md\` that closes this issue.
+          The artifact expires after 90 days.
+          BODY
+          gh label create security --color B60205 --force
+          gh issue create --title "Security review ${SCAN_MONTH}" --label security --body-file /tmp/body.md
