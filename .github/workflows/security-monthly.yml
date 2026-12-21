@@ -1,5 +1,6 @@
 # Monthly scan, finished locally. CI runs the scanners and opens an issue; you run the Claude review on
-# your machine (no API key in CI) and close the issue with a PR containing the report.
+# your machine (no API key in CI). The repo is public: the report stays local (security-reports/ is
+# gitignored) and is never committed. Fix confirmed findings in PRs that do not disclose the details.
 #   1. Semgrep over the whole repo (PR runs only see diffs)
 #   2. Upload results as an artifact and open an issue with the local review command
 #
@@ -58,7 +59,8 @@ jobs:
           claude "/llm-security-audit ${SCAN_MONTH}"
           \`\`\`
 
-          Then open a PR with \`security-reports/${SCAN_MONTH}.md\` that closes this issue.
+          The report \`security-reports/${SCAN_MONTH}.md\` stays local (gitignored, public repo): do not commit it
+          or paste findings here. Close this issue once the review is done.
           The artifact expires after 90 days.
           BODY
           gh label create security --color B60205 --force

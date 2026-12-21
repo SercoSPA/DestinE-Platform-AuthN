@@ -3,14 +3,13 @@
 import getpass
 import json
 import logging
-import stat
+import os
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from typing import Tuple, Optional, Dict, Any
 from dataclasses import dataclass
 
-import base64
 import requests
 from lxml import html
 from lxml.etree import ParserError
@@ -22,6 +21,17 @@ from destinepyauth.configs import BaseConfig
 from destinepyauth.exceptions import AuthenticationError, handle_http_errors
 
 logger = logging.getLogger(__name__)
+
+_TOKEN_ENDPOINT_SUFFIX = "/protocol/openid-connect/token"
+_ALLOWED_ALGORITHMS = ["RS256"]
+
+
+def _write_private_file(path: Path, content: str) -> None:
+    """Write a file readable only by its owner, with no window where it is readable by others."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    path.chmod(0o600)  # an existing file keeps its old mode on open
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
 
 
 @dataclass
@@ -214,28 +224,26 @@ class AuthenticationService:
         """Write or update credentials in .netrc file."""
         if not self.netrc_host:
             raise AuthenticationError("Cannot write to .netrc: no host configured")
+        if not token or any(c.isspace() for c in token):
+            raise AuthenticationError("Cannot write to .netrc: token is empty or contains whitespace")
 
         netrc_path = netrc_path or Path.home() / ".netrc"
 
-        # Read existing content
         existing_lines: list[str] = []
         if netrc_path.exists():
             existing_lines = netrc_path.read_text().splitlines()
 
-        # Check if entry for this machine already exists
+        entry = [f"machine {self.netrc_host}", "    login anonymous", f"    password {token}"]
         updated = False
         output_lines: list[str] = []
         i = 0
         while i < len(existing_lines):
             line = existing_lines[i]
-            if line.strip().startswith(f"machine {self.netrc_host}"):
-                # Skip this machine's existing entry (machine + login + password lines)
-                output_lines.append(f"machine {self.netrc_host}")
-                output_lines.append("    login anonymous")
-                output_lines.append(f"    password {token}")
+            if line.split()[:2] == ["machine", self.netrc_host]:
+                output_lines.extend(entry)
                 updated = True
                 i += 1
-                # Skip following indented lines (login, password) for this machine
+                # Skip the following indented lines (login, password) of this machine
                 while i < len(existing_lines) and (
                     existing_lines[i].startswith("    ")
                     or existing_lines[i].startswith("\t")
@@ -248,94 +256,92 @@ class AuthenticationService:
                 i += 1
 
         if not updated:
-            # Append new entry
             if output_lines and output_lines[-1].strip():
                 output_lines.append("")  # Add blank line before new entry
-            output_lines.append(f"machine {self.netrc_host}")
-            output_lines.append("    login anonymous")
-            output_lines.append(f"    password {token}")
+            output_lines.extend(entry)
 
-        # Write file with secure permissions
-        netrc_path.write_text("\n".join(output_lines) + "\n")
-        netrc_path.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 600 permissions
-
+        _write_private_file(netrc_path, "\n".join(output_lines) + "\n")
         logger.info(f"Updated .netrc entry for {self.netrc_host}")
 
     def _write_polytopeapirc(self, token: str, outpath: Optional[Path] = None) -> None:
         """Write Polytope refresh token to ~/.polytopeapirc."""
         outpath = outpath or Path.home() / ".polytopeapirc"
-        outpath.write_text(json.dumps({"user_key": token}) + "\n")
-        outpath.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 600 permissions
+        _write_private_file(outpath, json.dumps({"user_key": token}) + "\n")
         logger.info(f"Updated Polytope token file at {outpath}")
 
-    def _verify_and_decode(self, token: str, leeway: int = 30) -> Optional[Dict[str, Any]]:
+    def _expected_issuer(self) -> str:
+        """Issuer the final access token must come from: the exchange realm if configured, else the IAM realm."""
+        if self.exchange_config:
+            token_url = self.exchange_config.token_url or ""
+            if not token_url.endswith(_TOKEN_ENDPOINT_SUFFIX):
+                raise AuthenticationError(f"Cannot derive issuer from exchange token_url: {token_url!r}")
+            issuer = token_url[: -len(_TOKEN_ENDPOINT_SUFFIX)]
+        else:
+            issuer = f"{self.config.iam_url}/realms/{self.config.iam_realm}"
+        if urlparse(issuer).scheme != "https":
+            raise AuthenticationError(f"Issuer must use https: {issuer}")
+        return issuer
+
+    @handle_http_errors("Failed to fetch token signing keys")
+    def _fetch_jwks(self, issuer: str) -> KeySet:
+        """Fetch the signing keys of the expected issuer via OIDC discovery."""
+        oidc_response = self.session.get(f"{issuer}/.well-known/openid-configuration", timeout=10)
+        oidc_response.raise_for_status()
+        jwks_uri = oidc_response.json()["jwks_uri"]
+        if urlparse(jwks_uri).scheme != "https":
+            raise AuthenticationError(f"JWKS URI must use https: {jwks_uri}")
+        jwks_response = self.session.get(jwks_uri, timeout=10)
+        jwks_response.raise_for_status()
+        return KeySet.import_key_set(jwks_response.json())
+
+    def _verify_and_decode(self, token: str, leeway: int = 30) -> Dict[str, Any]:
         """
-        Verify the token signature and decode the payload.
+        Verify the token signature and claims against the configured issuer and client.
 
         Args:
             token: The JWT access token to verify.
             leeway: time leeway to avoid 'token was issued in future' errors.
 
         Returns:
-            The decoded token payload, or None if verification fails.
+            The decoded token payload.
+
+        Raises:
+            AuthenticationError: If the token cannot be verified.
         """
         logger.debug("Verifying token...")
+        issuer = self._expected_issuer()
+        jwks = self._fetch_jwks(issuer)
 
-        # ---- 1. Extract header and payload without verifying ----
         try:
-            header_b64, payload_b64, _ = token.split(".")
-            header = json.loads(base64.urlsafe_b64decode(header_b64 + "=="))
-            payload = json.loads(base64.urlsafe_b64decode(payload_b64 + "=="))
+            claims = dict(joserfc_jwt.decode(token, jwks, algorithms=_ALLOWED_ALGORITHMS).claims)
         except Exception as e:
-            raise AuthenticationError(f"Invalid token: failed to parse header/payload: {e}")
+            raise AuthenticationError(f"Token signature verification failed: {e}")
 
-        issuer = payload.get("iss")
-        kid = header.get("kid")
+        if claims.get("iss") != issuer:
+            raise AuthenticationError(f"Invalid token: issuer {claims.get('iss')!r}, expected {issuer!r}")
 
-        if not issuer:
-            raise AuthenticationError("Invalid token: missing issuer (iss)")
-        if not kid:
-            raise AuthenticationError("Invalid token: missing key ID (kid)")
-
-        # ---- 2. Discover issuer JWKS URI ----
-        # This automatically handles Keycloak, Auth0, etc.
-        oidc_config = requests.get(f"{issuer}/.well-known/openid-configuration").json()
-        jwks_uri = oidc_config["jwks_uri"]
-
-        # ---- 3. Fetch JWKS ----
-        jwks = KeySet.import_key_set(requests.get(jwks_uri).json())
-
-        # ---- 4. Verify the token signature and claims ----
-        try:
-            token_obj = joserfc_jwt.decode(
-                token,
-                jwks,
+        expected_client = self.exchange_config.client_id if self.exchange_config else self.config.iam_client
+        if expected_client and claims.get("azp") != expected_client:
+            raise AuthenticationError(
+                f"Invalid token: authorized party {claims.get('azp')!r}, expected {expected_client!r}"
             )
-            claims = dict(token_obj.claims)
 
-            # Validate core registered claims with leeway, mirroring prior behavior.
-            now = int(time.time())
-            if claims.get("iss") != issuer:
-                raise AuthenticationError("Invalid token: issuer mismatch")
+        now = int(time.time())
+        exp = claims.get("exp")
+        if exp is not None and now > int(exp) + leeway:
+            raise AuthenticationError("Token expired")
 
-            exp = claims.get("exp")
-            if exp is not None and now > int(exp) + leeway:
-                raise AuthenticationError("Token expired")
+        nbf = claims.get("nbf")
+        if nbf is not None and now + leeway < int(nbf):
+            raise AuthenticationError("Token not yet valid")
 
-            nbf = claims.get("nbf")
-            if nbf is not None and now + leeway < int(nbf):
-                raise AuthenticationError("Token not yet valid")
+        iat = claims.get("iat")
+        if iat is not None and now + leeway < int(iat):
+            raise AuthenticationError("Token was issued in the future")
 
-            iat = claims.get("iat")
-            if iat is not None and now + leeway < int(iat):
-                raise AuthenticationError("Token was issued in the future")
-
-            logger.info("Token verified successfully")
-            logger.debug(json.dumps(claims, indent=2))
-            return claims
-        except Exception as e:
-            logger.error(f"Token verification failed: {e}")
-            return None
+        logger.info("Token verified successfully")
+        logger.debug(json.dumps(claims, indent=2))
+        return claims
 
     @handle_http_errors("Failed to exchange token")
     def _exchange_token(self, subject_token: str) -> str:

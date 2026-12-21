@@ -22,9 +22,8 @@ jobs:
   build_test:
     name: build_test
     runs-on: ubuntu-latest
-    env:
-      DESPAUTH_USER: ${{ secrets.DESPAUTH_USER }}
-      DESPAUTH_PASSWORD: ${{ secrets.DESPAUTH_PASSWORD }}
+    # DESP credentials are set only on the live authentication steps, so dependency
+    # install hooks and the unit tests never see them.
     steps:
     - name: Clone repo
       uses: actions/checkout@v7
@@ -41,22 +40,33 @@ jobs:
       run: pytest
     - name: Highway authentication
       run: python -c "from destinepyauth import get_token; get_token('highway')"
+      env: &desp_credentials
+        DESPAUTH_USER: ${{ secrets.DESPAUTH_USER }}
+        DESPAUTH_PASSWORD: ${{ secrets.DESPAUTH_PASSWORD }}
     - name: CacheB authentication
       run: python -c "from destinepyauth import get_token; get_token('cacheb', write_netrc=True)"
+      env: *desp_credentials
     - name: DestinE Streamer authentication
       run: python -c "from destinepyauth import get_token; get_token('streamer')"
+      env: *desp_credentials
     - name: Insula authentication
       run: python -c "from destinepyauth import get_token; get_token('insula')"
+      env: *desp_credentials
     - name: Eden authentication
       run: python -c "from destinepyauth import get_token; get_token('eden')"
+      env: *desp_credentials
     - name: DEA authentication
       run: python -c "from destinepyauth import get_token; get_token('dea')"
+      env: *desp_credentials
     - name: HDA authentication
       run: python -c "from destinepyauth import get_token; get_token('hda')"
+      env: *desp_credentials
     - name: Polytope authentication
       run: python -c "from destinepyauth import get_token; get_token('polytope')"
+      env: *desp_credentials
     - name: CacheB authentication from config
       run: destinepyauth -c ./destinepyauth/configs/cacheb.yaml
+      env: *desp_credentials
 
   run_pre-commit:
     name: run_pre-commit

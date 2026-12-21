@@ -10,6 +10,15 @@ Each release can have sections: "Added", "Changed", "Deprecated", "Removed", "Fi
 
 # pre-release
 
+## security
+
+- verify tokens against the configured issuer and client (azp) instead of the token's own issuer, restrict to RS256, require https and timeouts for key discovery
+- raise AuthenticationError when token verification fails instead of returning a token with decoded=None
+- create ~/.netrc and ~/.polytopeapirc with owner-only permissions from the start, and tighten looser existing ones
+- match the exact .netrc machine name and refuse tokens containing whitespace
+- CI exposes DESP credentials only to the live authentication steps
+- security reports are gitignored and kept local
+
 ## added
 
 - security.yml (Semgrep, Checkov, pip-audit) called from CI, and monthly security scan workflow (Semgrep only, no ZAP baseline)

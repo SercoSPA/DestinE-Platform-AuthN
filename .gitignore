@@ -49,5 +49,6 @@ config/secrets.yml
 .coverage
 htmlcov/
 
-# Security scanner output (security-monthly.yml)
+# Security scanner output and local audit reports (security-monthly.yml); never commit
 scan-raw/
+security-reports/

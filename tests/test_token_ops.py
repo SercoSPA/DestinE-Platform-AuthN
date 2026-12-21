@@ -88,64 +88,84 @@ class TestTokenExchange:
 class TestTokenVerification:
     """Tests for _verify_and_decode JWT verification."""
 
-    def test_verify_returns_none_on_decode_failure(self):
-        """Test that verification returns None when JWT decode/validation fails."""
-        config = BaseConfig(iam_client="test")
-        auth_service = AuthenticationService(config=config)
+    ISSUER = "https://auth.destine.eu/realms/desp"
 
-        # Mock the dependencies to make joserfc_jwt.decode raise an exception
-        with patch("destinepyauth.authentication.requests.get") as mock_get:
-            # Setup OIDC config and JWKS responses
-            mock_oidc_response = MagicMock()
-            mock_oidc_response.json.return_value = {"jwks_uri": "https://auth.example.com/jwks"}
+    @staticmethod
+    def _service(**kwargs) -> AuthenticationService:
+        auth_service = AuthenticationService(config=BaseConfig(iam_client="test", **kwargs))
+        auth_service._fetch_jwks = MagicMock(return_value=MagicMock())
+        return auth_service
 
-            mock_jwks_response = MagicMock()
-            mock_jwks_response.json.return_value = {"keys": []}
+    @staticmethod
+    def _decode_returning(claims: dict):
+        token_obj = MagicMock()
+        token_obj.claims = claims
+        return patch("destinepyauth.authentication.joserfc_jwt.decode", return_value=token_obj)
 
-            mock_get.side_effect = [mock_oidc_response, mock_jwks_response]
-
-            with (
-                patch("destinepyauth.authentication.KeySet.import_key_set", return_value=MagicMock()),
-                patch(
-                    "destinepyauth.authentication.joserfc_jwt.decode",
-                    side_effect=Exception("Invalid signature"),
-                ),
-            ):
-                # Use a real-looking JWT format (3 base64 parts)
-                fake_token = "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5In0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZS5jb20ifQ.fake_sig"  # pragma: allowlist secret
-                result = auth_service._verify_and_decode(fake_token)
-                assert result is None
+    def _claims(self, **overrides) -> dict:
+        now = int(time.time())
+        claims = {"sub": "user", "iss": self.ISSUER, "azp": "test", "exp": now + 3600, "iat": now - 10}
+        claims.update(overrides)
+        return claims
 
     def test_verify_returns_claims_on_success(self):
-        """Test that successful verification returns decoded claims."""
-        config = BaseConfig(iam_client="test")
-        auth_service = AuthenticationService(config=config)
+        auth_service = self._service()
+        claims = self._claims()
+        with self._decode_returning(claims) as mock_decode:
+            assert auth_service._verify_and_decode("token") == claims
+        auth_service._fetch_jwks.assert_called_once_with(self.ISSUER)
+        assert mock_decode.call_args.kwargs["algorithms"] == ["RS256"]
 
-        now = int(time.time())
-        expected_claims = {
-            "sub": "user@example.com",
-            "iss": "https://auth.example.com",
-            "exp": now + 3600,
-            "iat": now - 10,
-        }
+    def test_verify_raises_on_signature_failure(self):
+        auth_service = self._service()
+        with patch(
+            "destinepyauth.authentication.joserfc_jwt.decode", side_effect=Exception("Invalid signature")
+        ):
+            with pytest.raises(AuthenticationError, match="signature verification failed"):
+                auth_service._verify_and_decode("token")
 
-        with patch("destinepyauth.authentication.requests.get") as mock_get:
-            # Setup OIDC config and JWKS responses
-            mock_oidc_response = MagicMock()
-            mock_oidc_response.json.return_value = {"jwks_uri": "https://auth.example.com/jwks"}
+    def test_verify_rejects_token_from_other_issuer(self):
+        auth_service = self._service()
+        with self._decode_returning(self._claims(iss="https://attacker.example/realms/x")):
+            with pytest.raises(AuthenticationError, match="issuer"):
+                auth_service._verify_and_decode("token")
 
-            mock_jwks_response = MagicMock()
-            mock_jwks_response.json.return_value = {"keys": []}
+    def test_verify_rejects_token_for_other_client(self):
+        auth_service = self._service()
+        with self._decode_returning(self._claims(azp="other-client")):
+            with pytest.raises(AuthenticationError, match="authorized party"):
+                auth_service._verify_and_decode("token")
 
-            mock_get.side_effect = [mock_oidc_response, mock_jwks_response]
+    def test_verify_rejects_expired_token(self):
+        auth_service = self._service()
+        with self._decode_returning(self._claims(exp=int(time.time()) - 3600)):
+            with pytest.raises(AuthenticationError, match="expired"):
+                auth_service._verify_and_decode("token")
 
-            mock_token_obj = MagicMock()
-            mock_token_obj.claims = expected_claims
+    def test_expected_issuer_uses_exchange_realm(self):
+        exchange = BaseExchangeConfig(
+            token_url="https://identity.example/auth/realms/dedl/protocol/openid-connect/token",
+            client_id="hda-public",
+        )
+        auth_service = AuthenticationService(config=BaseConfig(iam_client="x", exchange_config=exchange))
+        assert auth_service._expected_issuer() == "https://identity.example/auth/realms/dedl"
 
-            with (
-                patch("destinepyauth.authentication.KeySet.import_key_set", return_value=MagicMock()),
-                patch("destinepyauth.authentication.joserfc_jwt.decode", return_value=mock_token_obj),
-            ):
-                fake_token = "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5In0.eyJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZS5jb20ifQ.fake_sig"  # pragma: allowlist secret
-                result = auth_service._verify_and_decode(fake_token)
-                assert result == expected_claims
+    def test_expected_issuer_rejects_http(self):
+        auth_service = AuthenticationService(config=BaseConfig(iam_client="x", iam_url="http://auth.example"))
+        with pytest.raises(AuthenticationError, match="https"):
+            auth_service._expected_issuer()
+
+    def test_fetch_jwks_uses_expected_issuer_with_timeout(self):
+        auth_service = AuthenticationService(config=BaseConfig(iam_client="x"))
+        oidc = MagicMock()
+        oidc.json.return_value = {"jwks_uri": "https://auth.destine.eu/certs"}
+        jwks = MagicMock()
+        jwks.json.return_value = {"keys": []}
+        with (
+            patch.object(auth_service.session, "get", side_effect=[oidc, jwks]) as mock_get,
+            patch("destinepyauth.authentication.KeySet.import_key_set", return_value="keys"),
+        ):
+            assert auth_service._fetch_jwks(self.ISSUER) == "keys"
+        first_call = mock_get.call_args_list[0]
+        assert first_call.args[0] == f"{self.ISSUER}/.well-known/openid-configuration"
+        assert all(call.kwargs["timeout"] == 10 for call in mock_get.call_args_list)
