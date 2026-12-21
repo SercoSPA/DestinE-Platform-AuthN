@@ -8,7 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Each release can have sections: "Added", "Changed", "Deprecated", "Removed", "Fixed" and "Security".
 
-# pre-release
+# [1.3.2] - 21-12-2026
+
+## security
+
+- verify tokens against the configured issuer and client (azp) instead of the token's own issuer, restrict to RS256, require https and timeouts for key discovery
+- raise AuthenticationError when token verification fails instead of returning a token with decoded=None
+- create ~/.netrc and ~/.polytopeapirc with owner-only permissions from the start, and tighten looser existing ones
+- match the exact .netrc machine name and refuse tokens containing whitespace
+- CI exposes DESP credentials only to the live authentication steps
+- security reports are gitignored and kept local
 
 ## added
 

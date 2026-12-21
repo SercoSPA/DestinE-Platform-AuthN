@@ -86,6 +86,39 @@ class TestAuthenticationServiceNetrc:
             assert "password new_token_456" in content
             assert "password old_token" not in content
 
+    def test_write_netrc_does_not_touch_host_with_same_prefix(self):
+        """Test that an entry for a host sharing the service host as prefix is left alone."""
+        config = BaseConfig(iam_client="test-client")
+
+        with TemporaryDirectory() as tmpdir:
+            netrc_path = Path(tmpdir) / ".netrc"
+            netrc_path.write_text("machine example.com.other.org\n    login me\n    password keep_me\n")
+
+            auth_service = AuthenticationService(config=config, netrc_host="example.com")
+            auth_service._write_netrc("new_token", netrc_path=netrc_path)
+
+            content = netrc_path.read_text()
+            assert "password keep_me" in content
+            assert "machine example.com\n    login anonymous\n    password new_token" in content
+
+    def test_write_netrc_rejects_token_with_whitespace(self):
+        """Test that a token that could inject extra netrc entries is refused."""
+        auth_service = AuthenticationService(config=BaseConfig(iam_client="c"), netrc_host="example.com")
+        with pytest.raises(AuthenticationError, match="whitespace"):
+            auth_service._write_netrc("tok\nmachine evil.com password x", netrc_path=Path("/nonexistent"))
+
+    def test_write_netrc_tightens_existing_file_permissions(self):
+        """Test that an existing world-readable .netrc ends up owner-only."""
+        with TemporaryDirectory() as tmpdir:
+            netrc_path = Path(tmpdir) / ".netrc"
+            netrc_path.write_text("")
+            netrc_path.chmod(0o644)
+
+            auth_service = AuthenticationService(config=BaseConfig(iam_client="c"), netrc_host="example.com")
+            auth_service._write_netrc("tok", netrc_path=netrc_path)
+
+            assert stat.S_IMODE(netrc_path.stat().st_mode) == 0o600
+
     def test_write_netrc_no_host_raises_error(self):
         """Test that writing netrc without host configured raises error."""
         config = BaseConfig(iam_client="test-client")
