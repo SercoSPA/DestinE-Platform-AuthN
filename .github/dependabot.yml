@@ -1,3 +1,6 @@
+# Version updates. Also enable in Settings > Code security: Dependabot alerts and security updates
+# (those are what open PRs for vulnerable dependencies).
+
 version: 2
 updates:
   # Python dependencies
@@ -8,6 +11,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
 
   # GitHub Actions
   - package-ecosystem: "github-actions"
