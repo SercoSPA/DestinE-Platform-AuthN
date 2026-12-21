@@ -24,6 +24,7 @@ Each release can have sections: "Added", "Changed", "Deprecated", "Removed", "Fi
 - ignore scan-raw/, .env.* and coverage output in .gitignore
 - bump git checkout version from 6 to 7
 - bump version action-gh-release to v3
+- bump tarides/changelog-check-action from v3 to v5
 
 # [1.3.1] - 27-04-2026
 
