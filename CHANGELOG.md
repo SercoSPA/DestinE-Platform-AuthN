@@ -12,7 +12,7 @@ Each release can have sections: "Added", "Changed", "Deprecated", "Removed", "Fi
 
 ## added
 
-- security.yml (Semgrep, Checkov, pip-audit) called from CI, and monthly security scan workflow
+- security.yml (Semgrep, Checkov, pip-audit) called from CI, and monthly security scan workflow (Semgrep only, no ZAP baseline)
 
 ## changed
 

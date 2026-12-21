@@ -1,10 +1,9 @@
 # Monthly scan, finished locally. CI runs the scanners and opens an issue; you run the Claude review on
 # your machine (no API key in CI) and close the issue with a PR containing the report.
 #   1. Semgrep over the whole repo (PR runs only see diffs)
-#   2. ZAP baseline (passive) against the live site, if vars.PUBLIC_URL is set
-#   3. Upload results as an artifact and open an issue with the local review command
+#   2. Upload results as an artifact and open an issue with the local review command
 #
-# Setup: optional repo variable PUBLIC_URL (e.g. https://triage.example.com).
+# No ZAP baseline: this is a client library with no live site.
 # Local review: user-level skill ~/.claude/skills/llm-security-audit/SKILL.md (not committed to repos).
 
 name: Security (monthly)
@@ -38,12 +37,6 @@ jobs:
           semgrep scan --config p/python --config p/security-audit \
             --json -o scan-raw/semgrep.json || true
 
-      - name: ZAP baseline
-        if: vars.PUBLIC_URL != ''
-        run: |
-          docker run --rm -v "$PWD/scan-raw:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t "${{ vars.PUBLIC_URL }}" -J zap.json -I || true
-
       - uses: actions/upload-artifact@v7
         with:
           name: scan-raw-${{ env.SCAN_MONTH }}
@@ -55,10 +48,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           semgrep_count=$(jq '.results | length' scan-raw/semgrep.json 2>/dev/null || echo "n/a")
-          zap_status="skipped (vars.PUBLIC_URL not set)"
-          [ -f scan-raw/zap.json ] && zap_status="done"
           cat > /tmp/body.md <<BODY
-          Scanners finished. Semgrep findings: ${semgrep_count}. ZAP baseline: ${zap_status}.
+          Scanners finished. Semgrep findings: ${semgrep_count}.
 
           Run the review locally from the repo root:
 
