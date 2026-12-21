@@ -10,8 +10,18 @@ Each release can have sections: "Added", "Changed", "Deprecated", "Removed", "Fi
 
 # pre-release
 
+## added
+
+- security.yml (Semgrep, Checkov, pip-audit) called from CI, and monthly security scan workflow (Semgrep only, no ZAP baseline)
+
 ## changed
 
+- CI also runs on push to main and gates the release in cd.yml
+- cd.yml sets empty top-level permissions and passes DESP secrets to the CI run
+- changelog check runs on pull requests only
+- group pip Dependabot updates
+- update pre-commit hook versions (ruff kept at v0.6.4)
+- ignore scan-raw/, .env.* and coverage output in .gitignore
 - bump git checkout version from 6 to 7
 - bump version action-gh-release to v3
 

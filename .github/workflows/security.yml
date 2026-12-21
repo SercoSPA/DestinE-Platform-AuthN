@@ -1,0 +1,60 @@
+# Security checks: SAST, IaC, dependency audits. Reusable only: ci.yml calls it, so it runs on every PR,
+# push to main and (through cd.yml -> ci.yml) every release tag. Secret scanning runs in ci.yml via
+# pre-commit (detect-secrets).
+
+name: Security
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - run: pip install semgrep checkov
+
+      # On a PR only findings introduced by the PR fail the check. On push/tag builds there is no
+      # base to diff against, so the whole repo is scanned. Only ERROR severity fails either way.
+      - name: Semgrep (Python)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          semgrep scan \
+            --config p/python --config p/security-audit \
+            ${BASE_SHA:+--baseline-commit "$BASE_SHA"} \
+            --severity ERROR --error
+
+      # GitHub Actions workflows. Skip noisy checks with --skip-check CKV_...
+      - name: Checkov
+        run: checkov -d . --framework github_actions --compact --quiet
+
+  deps:
+    name: Dependency vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm needs tags/history to derive the version
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: pip-audit (installed package)
+        run: |
+          python -m pip install --upgrade pip setuptools  # runner-bundled tools, not project deps
+          pip install -e . pip-audit
+          pip-audit
